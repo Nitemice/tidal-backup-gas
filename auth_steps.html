@@ -1,0 +1,48 @@
+<html>
+
+<head>
+    <title>Tidal Backup Script - First Time Authentication</title>
+</head>
+
+<body>
+    <h1>Tidal Backup Script - First Time Authentication</h1>
+    <ol>
+        <li>
+            <p>
+                Navigate to your Tidal Backup Script app via the
+                <a href="https://developer.tidal.com/dashboard">
+                    Tidal App Dashboard.
+                </a>
+            </p>
+        </li>
+        <li>
+            <p>
+                Add the following URI to the 'Redirect URI' field,
+                found under "Settings":
+                <br />
+                <code> <?= ScriptApp.getService().getUrl() ?> </code>
+            </p>
+            <p>
+                For more information, see
+                <a href="https://developer.tidal.com/documentation/api-sdk/api-sdk-authorization">
+                    Tidal's Development Guide.
+                </a>
+            </p>
+        </li>
+        <li>
+            <p>
+                Go to the following URL, log into the desired user's Tidal
+                account, and approve access:
+                <br />
+                <a href="<?= generateAuthUrl() ?>" target="_blank">
+                    <?= generateAuthUrl() ?>
+                </a>
+            </p>
+        </li>
+        <li>
+            You should be redirected back to a success page on Google App Script.
+        </li>
+    </ol>
+</body>
+
+</html>
