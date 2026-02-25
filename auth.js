@@ -17,7 +17,11 @@ function doGet(e)
     }
     else if (!e.parameter.code)
     {
-        return HtmlService.createTemplateFromFile("auth_steps").evaluate();
+        var template = HtmlService.createTemplateFromFile("auth_steps");
+        template.redirectUrl = ScriptApp.getService().getUrl();
+        template.authUrl = generateAuthUrl();
+
+        return template.evaluate();
     }
 
     // Retrieve refreshable auth with auth code
@@ -33,16 +37,41 @@ function generateAuthUrl()
     // Generate URL for requesting authorization
     // Using Authorization Code Flow
     var url = ScriptApp.getService().getUrl();
+    var codeChallange = generatePkce();
     var params = "?response_type=code&client_id=" + config.clientId
-        + "&scope=" + scope + "&redirect_uri=" + url 
-        + "&code_challenge_method=S256&code_challenge=" + <CODE_CHALLENGE>;
+        + "&scope=" + scope + "&redirect_uri=" + url
+        + "&code_challenge_method=S256&code_challenge=" + codeChallange;
 
     return authUrl + encodeURI(params);
+}
+
+function generatePkce()
+{
+    var codeVerifier = Utilities.getUuid().replaceAll('-', '');
+    codeVerifier =
+        Utilities.base64EncodeWebSafe(codeVerifier).replaceAll('=', '');
+    Logger.log("Code Verifier:" + codeVerifier);
+
+    var codeChallange =
+        Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, codeVerifier);
+    codeChallange =
+        Utilities.base64EncodeWebSafe(codeChallange).replaceAll('=', '');
+    Logger.log("Code Challenge:" + codeChallange);
+
+    // Store code verifier for later
+    const toStore = { "codeVerifier": codeVerifier };
+    storeAuth(toStore);
+
+    return codeChallange;
 }
 
 function getFreshAuth(code)
 {
     // Retrieve refreshable auth info
+    
+    // Retrieve code verifier from user properties store
+    var userProperties = PropertiesService.getUserProperties();
+    var codeVerifier = userProperties.getProperty("codeVerifier");
 
     // Request refresh token
     var payload = {
@@ -50,12 +79,13 @@ function getFreshAuth(code)
         "client_id": config.clientId,
         "code": code,
         "redirect_uri": ScriptApp.getService().getUrl(),
-        "code_verifier": ????,
+        "code_verifier": codeVerifier,
     };
 
     var options = {
         'method': 'post',
         'Content-Type': 'application/json',
+        "muteHttpExceptions": true,
         'payload': payload
     };
 
@@ -112,7 +142,7 @@ function storeAuth(authInfo)
     var userProperties = PropertiesService.getUserProperties();
 
     // Save the new auth info back to the user properties store
-    userProperties.setProperties(authInfo);
+    userProperties.setProperties(authInfo, false);
 }
 
 function retrieveAuth()

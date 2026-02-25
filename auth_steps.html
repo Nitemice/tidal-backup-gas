@@ -20,7 +20,7 @@
                 Add the following URI to the 'Redirect URI' field,
                 found under "Settings":
                 <br />
-                <code> <?= ScriptApp.getService().getUrl() ?> </code>
+                <code> <?= redirectUrl ?> </code>
             </p>
             <p>
                 For more information, see
@@ -34,8 +34,8 @@
                 Go to the following URL, log into the desired user's Tidal
                 account, and approve access:
                 <br />
-                <a href="<?= generateAuthUrl() ?>" target="_blank">
-                    <?= generateAuthUrl() ?>
+                <a href="<?= authUrl ?>" target="_blank">
+                    <?= authUrl ?>
                 </a>
             </p>
         </li>
