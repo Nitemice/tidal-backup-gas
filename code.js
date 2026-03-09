@@ -3,15 +3,14 @@ const baseUrl = "https://openapi.tidal.com/v2";
 // Profile URLs
 const profileUrl = baseUrl + "/users/me";
 
-// Library URLs
-const savedArtistsUrl = baseUrl + "/userCollections/{id}/relationships/artists";
-const savedTracksUrl = baseUrl + "/userCollections/{id}/relationships/tracks";
-const savedAlbumsUrl = baseUrl + "/userCollections/{id}/relationships/albums";
-const savedShowsUrl = baseUrl + "/userCollections/{id}/relationships/owners";
-const savedVideosUrl = baseUrl + "/userCollections/{id}/relationships/videos";
+// Collections URLs
+const savedArtistsUrl = baseUrl + "/userCollectionArtists/me/relationships/items?include=items";
+const savedAlbumsUrl = baseUrl + "/userCollectionAlbums/me/relationships/items?include=items";
+const savedTracksUrl = baseUrl + "/userCollectionTracks/me"; // /relationships/items";
+const savedVideosUrl = baseUrl + "/userCollectionVideos/me/relationships/items?include=items,items.artists,items.albums";
 
 // Playlist URLs
-const playlistsUrl = baseUrl + "/userCollections/{id}/relationships/playlists";
+const playlistsUrl = baseUrl + "/userCollectionPlaylists/me"; // /relationships/items";
 
 function getData(accessToken, url, getAllPages = false)
 {
@@ -44,11 +43,11 @@ function getData(accessToken, url, getAllPages = false)
     }
 
     // Retrieve URL for next page
-    var nextPageUrl = pageObj["next"];
+    var nextPageUrl = pageObj.links.next;
     while (nextPageUrl)
     {
         // Retrieve the next page
-        nextPage = UrlFetchApp.fetch(nextPageUrl, options).getContentText();
+        nextPage = UrlFetchApp.fetch(baseUrl + nextPageUrl, options).getContentText();
         data.push(nextPage);
 
         // Retrieve URL for next page
@@ -58,16 +57,49 @@ function getData(accessToken, url, getAllPages = false)
         {
             pageObj = Object.values(pageObj)[0];
         }
-        nextPageUrl = pageObj["next"];
+        nextPageUrl = pageObj.links.next;
     }
 
     return data;
 }
 
-// Just a wrapper function to simplify some code
-function xmlElement(type, text)
+
+function collateResources(resources)
 {
-    return XmlService.createElement(type).setText(text);
+    var out = {};
+
+    resources.forEach(element =>
+    {
+        // Set up resource types
+        let type = element.type;
+        if (!out.hasOwnProperty(type))
+        {
+            out[type] = {}
+        }
+
+        let id = element.id;
+        if (!out[type].hasOwnProperty(id))
+        {
+            out[type][id] = element;
+        }
+        else
+        {
+            out[type][id] = {
+                ...out[type][id],
+                ...element
+            };
+        }
+    });
+
+    return out;
+}
+
+function resolveResource(accessToken, resourceObj)
+{
+    var resourceUrl = baseUrl + "/" + resourceObj.type + "/" + resourceObj.id;
+    var resourceData = getData(accessToken, resourceUrl);
+    resourceData = JSON.parse(resourceData);
+    return resourceData.data;
 }
 
 function backupProfile()
@@ -82,26 +114,30 @@ function backupProfile()
     common.updateOrCreateJsonFile(config.backupDir, "profile.json", data);
 }
 
-function backupFollowing()
+function backupSavedArtists()
 {
     // Retrieve auth
     var accessToken = retrieveAuth();
 
     // Retrieve data
-    var params = "?type=artist&limit=50";
-    var data = getData(accessToken, savedArtistsUrl + params, true);
+    var rawData = getData(accessToken, savedArtistsUrl, true);
 
     // Fold array of responses into single structure
-    data = common.collateArrays("artists.items", data);
+    var includedData = common.collateArrays("included", rawData);
+    var basicData = common.collateArrays("data", rawData);
+
+    // Append extra data from basic response into item data
+    var data = collateResources(includedData.concat(basicData));
+    data = Object.values(data["artists"]);
 
     // Sort artists by name
     data.sort((first, second) =>
     {
-        if (first.name < second.name)
+        if (first.attributes.name < second.attributes.name)
         {
             return -1;
         }
-        if (first.name > second.name)
+        if (first.attributes.name > second.attributes.name)
         {
             return 1;
         }
@@ -110,7 +146,7 @@ function backupFollowing()
         return 0;
     });
 
-    // Make a folder for playlist files
+    // Make a folder for files
     var backupFolder = common.findOrCreateFolder(config.backupDir, "library").getId();
 
     // Save to disk
@@ -121,14 +157,56 @@ function backupFollowing()
     }
     if (config.outputFormat.includes("csv"))
     {
-        var csvData = "name, uri, follower count, genres\n";
+        var csvData = "name, id, popularity, date added\n";
 
         data.forEach(artist =>
         {
-            var line = JSON.stringify(artist.name) + ",";
-            line += artist.uri + ",";
-            line += artist.followers.total + ",";
-            line += JSON.stringify(artist.genres.toString()) + ",";
+            var line = JSON.stringify(artist.attributes.name) + ",";
+            line += artist.id + ",";
+            line += artist.attributes.popularity + ",";
+            line += artist.meta.addedAt;
+            csvData += line + "\n"
+        });
+
+        common.updateOrCreateFile(backupFolder, filename + ".csv", csvData);
+    }
+}
+
+function backupSavedAlbums()
+{
+    // Retrieve auth
+    var accessToken = retrieveAuth();
+
+    // Retrieve data
+    var data = getData(accessToken, savedAlbumsUrl, true);
+
+    // Fold array of responses into single structure
+    data = common.collateArrays("included", data);
+
+    // Make a folder for playlist files
+    var backupFolder = common.findOrCreateFolder(config.backupDir, "library").getId();
+
+    // Save to disk
+    var filename = "albums";
+    if (config.outputFormat.includes("raw"))
+    {
+        common.updateOrCreateJsonFile(backupFolder, filename + ".json", data);
+    }
+    if (config.outputFormat.includes("csv"))
+    {
+        var csvData = "name, artist, id, date added\n";
+
+        data.forEach(album =>
+        {
+            var line = JSON.stringify(album.attributes.title) + ",";
+            album.attributes.artists.forEach(artist =>
+            {
+                line += JSON.stringify(artist.name) + ";";
+
+            });
+            line = line.slice(0, -1) + ",";
+            line += album.id + ",";
+            line += album.added_at + ",";
             csvData += line + "\n"
         });
 
@@ -181,118 +259,54 @@ function backupSavedTracks()
     }
 }
 
-function backupSavedAlbums()
+function backupSavedVideos()
 {
     // Retrieve auth
     var accessToken = retrieveAuth();
 
     // Retrieve data
-    var params = "?limit=50";
-    var data = getData(accessToken, savedAlbumsUrl + params, true);
+    var rawData = getData(accessToken, savedVideosUrl, true);
 
     // Fold array of responses into single structure
-    data = common.collateArrays("items", data);
+    var includedData = common.collateArrays("included", rawData);
+    var basicData = common.collateArrays("data", rawData);
 
-    // Make a folder for playlist files
+    // Restructure data, sorted by resource type
+    var collatedData = collateResources(includedData.concat(basicData));
+
+    // Make a folder for files
     var backupFolder = common.findOrCreateFolder(config.backupDir, "library").getId();
 
     // Save to disk
-    var filename = "albums";
+    var filename = "videos";
     if (config.outputFormat.includes("raw"))
     {
-        common.updateOrCreateJsonFile(backupFolder, filename + ".json", data);
+        common.updateOrCreateJsonFile(backupFolder, filename + ".json", collatedData);
     }
     if (config.outputFormat.includes("csv"))
     {
-        var csvData = "name, artist, uri, date added\n";
+        var csvData = "id, title, artists, album, copyright, date released, date added\n";
 
-        data.forEach(album =>
+        var videoData = Object.values(collatedData["videos"]);
+
+        videoData.forEach(video =>
         {
-            var line = JSON.stringify(album.album.name) + ",";
-            album.album.artists.forEach(artist =>
-            {
-                line += JSON.stringify(artist.name) + ";";
+            var line = video.id + ",";
+            line += JSON.stringify(video.attributes.title) + ",";
 
-            });
-            line = line.slice(0, -1) + ",";
-            line += album.album.uri + ",";
-            line += album.added_at + ",";
-            csvData += line + "\n"
-        });
+            // Retrieve artists from sorted data
+            var artistIds = common.collateValues("id", video.relationships.artists.data);
+            var artists = artistIds.map(id => collatedData["artists"][id].attributes.name).join(", ");
+            line += JSON.stringify(artists) + ",";
 
-        common.updateOrCreateFile(backupFolder, filename + ".csv", csvData);
-    }
-}
+            // Retrieve albums from sorted data
+            var albumIds = common.collateValues("id", video.relationships.albums.data);
+            var albums = albumIds.map(id => collatedData["albums"][id].attributes.name).join(", ");
+            line += JSON.stringify(albums) + ",";
 
-function backupSavedShows()
-{
-    // Retrieve auth
-    var accessToken = retrieveAuth();
-
-    // Retrieve data
-    var params = "?limit=50";
-    var data = getData(accessToken, savedShowsUrl + params, true);
-
-    // Fold array of responses into single structure
-    data = common.collateArrays("items", data);
-
-    // Make a folder for playlist files
-    var backupFolder = common.findOrCreateFolder(config.backupDir, "library").getId();
-
-    // Save to disk
-    var filename = "podcasts";
-    if (config.outputFormat.includes("raw"))
-    {
-        common.updateOrCreateJsonFile(backupFolder, filename + ".json", data);
-    }
-    if (config.outputFormat.includes("csv"))
-    {
-        var csvData = "name, publisher, uri, date added\n";
-
-        data.forEach(show =>
-        {
-            var line = JSON.stringify(show.show.name) + ",";
-            line += JSON.stringify(show.show.publisher) + ",";
-            line += show.show.uri + ",";
-            line += show.added_at + ",";
-            csvData += line + "\n"
-        });
-
-        common.updateOrCreateFile(backupFolder, filename + ".csv", csvData);
-    }
-}
-
-function backupSavedEpisodes()
-{
-    // Retrieve auth
-    var accessToken = retrieveAuth();
-
-    // Retrieve data
-    var params = "?limit=50";
-    var data = getData(accessToken, savedVideosUrl + params, true);
-
-    // Fold array of responses into single structure
-    data = common.collateArrays("items", data);
-
-    // Make a folder for playlist files
-    var backupFolder = common.findOrCreateFolder(config.backupDir, "library").getId();
-
-    // Save to disk
-    var filename = "savedEpisodes";
-    if (config.outputFormat.includes("raw"))
-    {
-        common.updateOrCreateJsonFile(backupFolder, filename + ".json", data);
-    }
-    if (config.outputFormat.includes("csv"))
-    {
-        var csvData = "name, show, uri, date added\n";
-
-        data.forEach(episode =>
-        {
-            var line = JSON.stringify(episode.episode.name) + ",";
-            line += JSON.stringify(episode.episode.show.name) + ",";
-            line += episode.episode.uri + ",";
-            line += episode.added_at + ",";
+            line += JSON.stringify(video.attributes.copyright.text) + ",";
+            line += video.attributes.releaseDate + ",";
+            line += video.meta.addedAt;
             csvData += line + "\n"
         });
 
@@ -402,11 +416,11 @@ function backupPlaylists()
             var root = XmlService.createElement("playlist", ns)
                 .setAttribute("version", "1");
             root.addContent(
-                xmlElement("creator", list.owner.display_name));
-            root.addContent(xmlElement("annotation", list.description));
-            root.addContent(xmlElement("title", list.name));
-            root.addContent(xmlElement("location", list.external_urls.spotify));
-            root.addContent(xmlElement("identifier", list.uri));
+                common.xmlElement("creator", list.owner.display_name));
+            root.addContent(common.xmlElement("annotation", list.description));
+            root.addContent(common.xmlElement("title", list.name));
+            root.addContent(common.xmlElement("location", list.external_urls.spotify));
+            root.addContent(common.xmlElement("identifier", list.uri));
 
             var trackList = XmlService.createElement("trackList");
 
@@ -417,8 +431,8 @@ function backupPlaylists()
                     return;
                 }
                 var trackElement = XmlService.createElement("track");
-                trackElement.addContent(xmlElement("identifier", track.track.uri));
-                trackElement.addContent(xmlElement("title", track.track.name));
+                trackElement.addContent(common.xmlElement("identifier", track.track.uri));
+                trackElement.addContent(common.xmlElement("title", track.track.name));
 
                 var artists = "";
                 track.track.artists.forEach(artist =>
@@ -427,22 +441,22 @@ function backupPlaylists()
 
                 });
                 artists = artists.slice(0, -1);
-                trackElement.addContent(xmlElement("creator", artists));
+                trackElement.addContent(common.xmlElement("creator", artists));
 
                 if (track.track.album.name)
                 {
                     trackElement.addContent(
-                        xmlElement("album", track.track.album.name));
+                        common.xmlElement("album", track.track.album.name));
                 }
                 trackElement.addContent(
-                    xmlElement("trackNum", track.track.track_number));
+                    common.xmlElement("trackNum", track.track.track_number));
                 trackElement.addContent(
-                    xmlElement("meta", track.added_at)
+                    common.xmlElement("meta", track.added_at)
                         .setAttribute("rel", "date_added"));
                 if (track.track.external_urls.spotify)
                 {
                     trackElement.addContent(
-                        xmlElement("location", track.track.external_urls.spotify));
+                        common.xmlElement("location", track.track.external_urls.spotify));
                 }
 
                 trackList.addContent(trackElement);
@@ -488,10 +502,10 @@ function backupPlaylists()
 
 function backupLibrary()
 {
-    backupFollowing();
+    backupSavedArtists();
     backupSavedTracks();
     backupSavedAlbums();
-    backupSavedShows();
+    backupSavedVideos();
     backupSavedEpisodes();
 }
 
