@@ -5,12 +5,41 @@ const profileUrl = baseUrl + "/users/me";
 
 // Collections URLs
 const savedArtistsUrl = baseUrl + "/userCollectionArtists/me/relationships/items?include=items";
-const savedAlbumsUrl = baseUrl + "/userCollectionAlbums/me/relationships/items?include=items";
-const savedTracksUrl = baseUrl + "/userCollectionTracks/me"; // /relationships/items";
+const savedAlbumsUrl = baseUrl + "/userCollectionAlbums/me/relationships/items?include=items,items.artists";
+const savedTracksUrl = baseUrl + "/userCollectionTracks/me/relationships/items?include=items,items.artists,items.albums";
 const savedVideosUrl = baseUrl + "/userCollectionVideos/me/relationships/items?include=items,items.artists,items.albums";
+
+const collectionsFolder = "library";
 
 // Playlist URLs
 const playlistsUrl = baseUrl + "/userCollectionPlaylists/me"; // /relationships/items";
+
+function callApi(url, options)
+{
+    do
+    {
+        var response = UrlFetchApp.fetch(url, options);
+
+        // Check if response was successful
+        if (response.getResponseCode() == 200)
+        {
+            return response;
+        }
+
+        var headers = response.getHeaders();
+        if (headers.hasOwnProperty("Retry-After"))
+        {
+            Logger.log("Sleeping for " + headers["Retry-After"] + " secs");
+            Utilities.sleep(headers["Retry-After"] * 1000);
+        }
+        else
+        {
+            // We're expecting an error at this point, but just return it to crash out
+            Logger.log(headers);
+            return response;
+        }
+    } while (true);
+}
 
 function getData(accessToken, url, getAllPages = false)
 {
@@ -24,7 +53,8 @@ function getData(accessToken, url, getAllPages = false)
         "headers": headers
     };
 
-    var firstPage = UrlFetchApp.fetch(url, options).getContentText();
+    var firstPageResp = callApi(url, options);
+    var firstPage = firstPageResp.getContentText();
 
     // Bail out if we only wanted the first page
     if (!getAllPages)
@@ -47,7 +77,8 @@ function getData(accessToken, url, getAllPages = false)
     while (nextPageUrl)
     {
         // Retrieve the next page
-        nextPage = UrlFetchApp.fetch(baseUrl + nextPageUrl, options).getContentText();
+        var nextPageResp = callApi(baseUrl + nextPageUrl, options);
+        nextPage = nextPageResp.getContentText();
         data.push(nextPage);
 
         // Retrieve URL for next page
@@ -147,7 +178,7 @@ function backupSavedArtists()
     });
 
     // Make a folder for files
-    var backupFolder = common.findOrCreateFolder(config.backupDir, "library").getId();
+    var backupFolder = common.findOrCreateFolder(config.backupDir, collectionsFolder).getId();
 
     // Save to disk
     var filename = "artists";
@@ -178,13 +209,17 @@ function backupSavedAlbums()
     var accessToken = retrieveAuth();
 
     // Retrieve data
-    var data = getData(accessToken, savedAlbumsUrl, true);
+    var rawData = getData(accessToken, savedAlbumsUrl, true);
 
     // Fold array of responses into single structure
-    data = common.collateArrays("included", data);
+    var includedData = common.collateArrays("included", rawData);
+    var basicData = common.collateArrays("data", rawData);
+
+    // Append extra data from basic response into item data
+    var data = collateResources(includedData.concat(basicData));
 
     // Make a folder for playlist files
-    var backupFolder = common.findOrCreateFolder(config.backupDir, "library").getId();
+    var backupFolder = common.findOrCreateFolder(config.backupDir, collectionsFolder).getId();
 
     // Save to disk
     var filename = "albums";
@@ -194,19 +229,20 @@ function backupSavedAlbums()
     }
     if (config.outputFormat.includes("csv"))
     {
-        var csvData = "name, artist, id, date added\n";
+        var csvData = "name, artists, id, date added\n";
 
-        data.forEach(album =>
+        var albumData = Object.values(data["albums"]);
+        albumData.forEach(album =>
         {
             var line = JSON.stringify(album.attributes.title) + ",";
-            album.attributes.artists.forEach(artist =>
-            {
-                line += JSON.stringify(artist.name) + ";";
 
-            });
-            line = line.slice(0, -1) + ",";
+            // Retrieve artists from sorted data
+            var artistIds = common.collateValues("id", album.relationships.artists.data);
+            var artists = artistIds.map(id => data["artists"][id].attributes.name).join(";");
+            line += JSON.stringify(artists) + ",";
+
             line += album.id + ",";
-            line += album.added_at + ",";
+            line += album.meta.addedAt;
             csvData += line + "\n"
         });
 
@@ -220,14 +256,17 @@ function backupSavedTracks()
     var accessToken = retrieveAuth();
 
     // Retrieve data
-    var params = "?limit=50";
-    var data = getData(accessToken, savedTracksUrl + params, true);
+    var rawData = getData(accessToken, savedTracksUrl, true);
 
     // Fold array of responses into single structure
-    data = common.collateArrays("items", data);
+    var includedData = common.collateArrays("included", rawData);
+    var basicData = common.collateArrays("data", rawData);
+
+    // Append extra data from basic response into item data
+    var data = collateResources(includedData.concat(basicData));
 
     // Make a folder for playlist files
-    var backupFolder = common.findOrCreateFolder(config.backupDir, "library").getId();
+    var backupFolder = common.findOrCreateFolder(config.backupDir, collectionsFolder).getId();
 
     // Save to disk
     var filename = "likedTracks";
@@ -237,21 +276,25 @@ function backupSavedTracks()
     }
     if (config.outputFormat.includes("csv"))
     {
-        var csvData = "name, artist, album, track number, uri, date added\n";
+        var csvData = "name, artist, album, id, date added\n";
 
-        data.forEach(track =>
+        var trackData = Object.values(data["tracks"]);
+        trackData.forEach(track =>
         {
-            var line = JSON.stringify(track.track.name) + ",";
-            track.track.artists.forEach(artist =>
-            {
-                line += JSON.stringify(artist.name) + ";";
+            var line = JSON.stringify(track.attributes.title) + ",";
 
-            });
-            line = line.slice(0, -1) + ",";
-            line += JSON.stringify(track.track.album.name) + ",";
-            line += track.track.track_number + ",";
-            line += track.track.uri + ",";
-            line += track.added_at + ",";
+            // Retrieve artists from sorted data
+            var artistIds = common.collateValues("id", track.relationships.artists.data);
+            var artists = artistIds.map(id => data["artists"][id].attributes.name).join(";");
+            line += JSON.stringify(artists) + ",";
+
+            // Retrieve albums from sorted data
+            var albumIds = common.collateValues("id", track.relationships.albums.data);
+            var albums = albumIds.map(id => data["albums"][id].attributes.name).join(";");
+            line += JSON.stringify(albums) + ",";
+
+            line += track.id + ",";
+            line += track.meta.addedAt;
             csvData += line + "\n"
         });
 
@@ -275,7 +318,7 @@ function backupSavedVideos()
     var collatedData = collateResources(includedData.concat(basicData));
 
     // Make a folder for files
-    var backupFolder = common.findOrCreateFolder(config.backupDir, "library").getId();
+    var backupFolder = common.findOrCreateFolder(config.backupDir, collectionsFolder).getId();
 
     // Save to disk
     var filename = "videos";
@@ -288,7 +331,6 @@ function backupSavedVideos()
         var csvData = "id, title, artists, album, copyright, date released, date added\n";
 
         var videoData = Object.values(collatedData["videos"]);
-
         videoData.forEach(video =>
         {
             var line = video.id + ",";
@@ -296,12 +338,12 @@ function backupSavedVideos()
 
             // Retrieve artists from sorted data
             var artistIds = common.collateValues("id", video.relationships.artists.data);
-            var artists = artistIds.map(id => collatedData["artists"][id].attributes.name).join(", ");
+            var artists = artistIds.map(id => collatedData["artists"][id].attributes.name).join(";");
             line += JSON.stringify(artists) + ",";
 
             // Retrieve albums from sorted data
             var albumIds = common.collateValues("id", video.relationships.albums.data);
-            var albums = albumIds.map(id => collatedData["albums"][id].attributes.name).join(", ");
+            var albums = albumIds.map(id => collatedData["albums"][id].attributes.name).join(";");
             line += JSON.stringify(albums) + ",";
 
             line += JSON.stringify(video.attributes.copyright.text) + ",";
@@ -506,7 +548,6 @@ function backupLibrary()
     backupSavedTracks();
     backupSavedAlbums();
     backupSavedVideos();
-    backupSavedEpisodes();
 }
 
 function main()
