@@ -9,10 +9,11 @@ const savedAlbumsUrl = baseUrl + "/userCollectionAlbums/me/relationships/items?i
 const savedTracksUrl = baseUrl + "/userCollectionTracks/me/relationships/items?include=items,items.artists,items.albums";
 const savedVideosUrl = baseUrl + "/userCollectionVideos/me/relationships/items?include=items,items.artists,items.albums";
 
-const collectionsFolder = "library";
+const collectionsFolder = "collection";
 
 // Playlist URLs
-const playlistsUrl = baseUrl + "/userCollectionPlaylists/me"; // /relationships/items";
+const playlistsUrl = baseUrl + "/userCollectionPlaylists/me/relationships/items?include=items";
+const playlistParams = "&include=items,items.artists,items.albums";
 
 function callApi(url, options)
 {
@@ -125,12 +126,26 @@ function collateResources(resources)
     return out;
 }
 
-function resolveResource(accessToken, resourceObj)
+function integrateResources(parentResources, childResources, resourceType)
 {
-    var resourceUrl = baseUrl + "/" + resourceObj.type + "/" + resourceObj.id;
-    var resourceData = getData(accessToken, resourceUrl);
-    resourceData = JSON.parse(resourceData);
-    return resourceData.data;
+    // Iterate through each parent resource
+    return parentResources.map((resource) =>
+    {
+        // Iterate through each child of specified type
+        resource.relationships[resourceType].data =
+            resource.relationships[resourceType].data.map((child) =>
+            {
+                if (child.type != resourceType)
+                {
+                    Logger.log("Child resource type (" + child.type +
+                        ") doesn't match expected:" + resourceType);
+                    return child;
+                }
+                // Retrieve the relevant child object
+                return childResources[child.id];
+            });
+        return resource;
+    });
 }
 
 function backupProfile()
@@ -153,11 +168,9 @@ function backupSavedArtists()
     // Retrieve data
     var rawData = getData(accessToken, savedArtistsUrl, true);
 
-    // Fold array of responses into single structure
+    // Fold arrays from responses into single structure
     var includedData = common.collateArrays("included", rawData);
     var basicData = common.collateArrays("data", rawData);
-
-    // Append extra data from basic response into item data
     var data = collateResources(includedData.concat(basicData));
     data = Object.values(data["artists"]);
 
@@ -211,12 +224,13 @@ function backupSavedAlbums()
     // Retrieve data
     var rawData = getData(accessToken, savedAlbumsUrl, true);
 
-    // Fold array of responses into single structure
+    // Fold arrays from responses into single structure
     var includedData = common.collateArrays("included", rawData);
     var basicData = common.collateArrays("data", rawData);
 
-    // Append extra data from basic response into item data
     var data = collateResources(includedData.concat(basicData));
+    var albumData = Object.values(data["albums"]);
+    albumData = integrateResources(albumData, data["artists"], "artists");
 
     // Make a folder for playlist files
     var backupFolder = common.findOrCreateFolder(config.backupDir, collectionsFolder).getId();
@@ -225,20 +239,18 @@ function backupSavedAlbums()
     var filename = "albums";
     if (config.outputFormat.includes("raw"))
     {
-        common.updateOrCreateJsonFile(backupFolder, filename + ".json", data);
+        common.updateOrCreateJsonFile(backupFolder, filename + ".json", albumData);
     }
     if (config.outputFormat.includes("csv"))
     {
         var csvData = "name, artists, id, date added\n";
 
-        var albumData = Object.values(data["albums"]);
         albumData.forEach(album =>
         {
             var line = JSON.stringify(album.attributes.title) + ",";
 
             // Retrieve artists from sorted data
-            var artistIds = common.collateValues("id", album.relationships.artists.data);
-            var artists = artistIds.map(id => data["artists"][id].attributes.name).join(";");
+            var artists = album.relationships.artists.data.map(artist => artist.attributes.name).join(";");
             line += JSON.stringify(artists) + ",";
 
             line += album.id + ",";
@@ -262,35 +274,34 @@ function backupSavedTracks()
     var includedData = common.collateArrays("included", rawData);
     var basicData = common.collateArrays("data", rawData);
 
-    // Append extra data from basic response into item data
     var data = collateResources(includedData.concat(basicData));
+    var trackData = Object.values(data["tracks"]);
+    trackData = integrateResources(trackData, data["artists"], "artists");
+    trackData = integrateResources(trackData, data["albums"], "albums");
 
     // Make a folder for playlist files
     var backupFolder = common.findOrCreateFolder(config.backupDir, collectionsFolder).getId();
 
     // Save to disk
-    var filename = "likedTracks";
+    var filename = "tracks";
     if (config.outputFormat.includes("raw"))
     {
-        common.updateOrCreateJsonFile(backupFolder, filename + ".json", data);
+        common.updateOrCreateJsonFile(backupFolder, filename + ".json", trackData);
     }
     if (config.outputFormat.includes("csv"))
     {
         var csvData = "name, artist, album, id, date added\n";
 
-        var trackData = Object.values(data["tracks"]);
         trackData.forEach(track =>
         {
             var line = JSON.stringify(track.attributes.title) + ",";
 
             // Retrieve artists from sorted data
-            var artistIds = common.collateValues("id", track.relationships.artists.data);
-            var artists = artistIds.map(id => data["artists"][id].attributes.name).join(";");
+            var artists = track.relationships.artists.data.map(artist => artist.attributes.name).join(";");
             line += JSON.stringify(artists) + ",";
 
             // Retrieve albums from sorted data
-            var albumIds = common.collateValues("id", track.relationships.albums.data);
-            var albums = albumIds.map(id => data["albums"][id].attributes.name).join(";");
+            var albums = track.relationships.albums.data.map(album => album.attributes.name).join(";");
             line += JSON.stringify(albums) + ",";
 
             line += track.id + ",";
@@ -310,12 +321,14 @@ function backupSavedVideos()
     // Retrieve data
     var rawData = getData(accessToken, savedVideosUrl, true);
 
-    // Fold array of responses into single structure
+    // Fold arrays from responses into single structure
     var includedData = common.collateArrays("included", rawData);
     var basicData = common.collateArrays("data", rawData);
 
-    // Restructure data, sorted by resource type
-    var collatedData = collateResources(includedData.concat(basicData));
+    var data = collateResources(includedData.concat(basicData));
+    var videoData = Object.values(data["videos"]);
+    videoData = integrateResources(videoData, data["artists"], "artists");
+    videoData = integrateResources(videoData, data["albums"], "albums");
 
     // Make a folder for files
     var backupFolder = common.findOrCreateFolder(config.backupDir, collectionsFolder).getId();
@@ -324,29 +337,25 @@ function backupSavedVideos()
     var filename = "videos";
     if (config.outputFormat.includes("raw"))
     {
-        common.updateOrCreateJsonFile(backupFolder, filename + ".json", collatedData);
+        common.updateOrCreateJsonFile(backupFolder, filename + ".json", videoData);
     }
     if (config.outputFormat.includes("csv"))
     {
-        var csvData = "id, title, artists, album, copyright, date released, date added\n";
+        var csvData = "id, title, artists, album, date released, date added\n";
 
-        var videoData = Object.values(collatedData["videos"]);
         videoData.forEach(video =>
         {
             var line = video.id + ",";
             line += JSON.stringify(video.attributes.title) + ",";
 
             // Retrieve artists from sorted data
-            var artistIds = common.collateValues("id", video.relationships.artists.data);
-            var artists = artistIds.map(id => collatedData["artists"][id].attributes.name).join(";");
+            var artists = video.relationships.artists.data.map(artist => artist.attributes.name).join(";");
             line += JSON.stringify(artists) + ",";
 
             // Retrieve albums from sorted data
-            var albumIds = common.collateValues("id", video.relationships.albums.data);
-            var albums = albumIds.map(id => collatedData["albums"][id].attributes.name).join(";");
+            var albums = video.relationships.albums.data.map(album => album.attributes.name).join(";");
             line += JSON.stringify(albums) + ",";
 
-            line += JSON.stringify(video.attributes.copyright.text) + ",";
             line += video.attributes.releaseDate + ",";
             line += video.meta.addedAt;
             csvData += line + "\n"
@@ -542,7 +551,7 @@ function backupPlaylists()
     }
 }
 
-function backupLibrary()
+function backupCollection()
 {
     backupSavedArtists();
     backupSavedTracks();
@@ -553,6 +562,6 @@ function backupLibrary()
 function main()
 {
     backupProfile();
-    backupLibrary();
+    backupCollection();
     backupPlaylists();
 }
