@@ -12,7 +12,7 @@ const savedVideosUrl = baseUrl + "/userCollectionVideos/me/relationships/items?i
 const collectionsFolder = "collection";
 
 // Playlist URLs
-const playlistsUrl = baseUrl + "/userCollectionPlaylists/me/relationships/items?include=items";
+const playlistsUrl = baseUrl + "/userCollectionPlaylists/me/relationships/items?include=items,items.owners";
 const playlistParams = "&include=items,items.artists,items.albums";
 
 function callApi(url, options)
@@ -148,6 +148,45 @@ function integrateResources(parentResources, childResources, resourceType)
     });
 }
 
+function sortByName(first, second) 
+{
+    if (first.attributes.name < second.attributes.name)
+    {
+        return -1;
+    }
+    if (first.attributes.name > second.attributes.name)
+    {
+        return 1;
+    }
+
+    // names must be equal
+    return 0;
+}
+
+function tracksToCSV(tracks)
+{
+    var csvData = "title, artists, album, id, date added\n";
+
+    tracks.forEach(track =>
+    {
+        var line = JSON.stringify(track.attributes.title) + ",";
+
+        // Retrieve artists from sorted data
+        var artists = track.relationships.artists.data.map(artist => artist.attributes.name).join(";");
+        line += JSON.stringify(artists) + ",";
+
+        // Retrieve albums from sorted data
+        var albums = track.relationships.albums.data.map(album => album.attributes.name).join(";");
+        line += JSON.stringify(albums) + ",";
+
+        line += track.id + ",";
+        line += track.meta.addedAt;
+        csvData += line + "\n"
+    });
+
+    return csvData;
+}
+
 function backupProfile()
 {
     // Retrieve auth
@@ -175,20 +214,7 @@ function backupSavedArtists()
     data = Object.values(data["artists"]);
 
     // Sort artists by name
-    data.sort((first, second) =>
-    {
-        if (first.attributes.name < second.attributes.name)
-        {
-            return -1;
-        }
-        if (first.attributes.name > second.attributes.name)
-        {
-            return 1;
-        }
-
-        // names must be equal
-        return 0;
-    });
+    data.sort(sortByName);
 
     // Make a folder for files
     var backupFolder = common.findOrCreateFolder(config.backupDir, collectionsFolder).getId();
@@ -290,25 +316,7 @@ function backupSavedTracks()
     }
     if (config.outputFormat.includes("csv"))
     {
-        var csvData = "name, artist, album, id, date added\n";
-
-        trackData.forEach(track =>
-        {
-            var line = JSON.stringify(track.attributes.title) + ",";
-
-            // Retrieve artists from sorted data
-            var artists = track.relationships.artists.data.map(artist => artist.attributes.name).join(";");
-            line += JSON.stringify(artists) + ",";
-
-            // Retrieve albums from sorted data
-            var albums = track.relationships.albums.data.map(album => album.attributes.name).join(";");
-            line += JSON.stringify(albums) + ",";
-
-            line += track.id + ",";
-            line += track.meta.addedAt;
-            csvData += line + "\n"
-        });
-
+        var csvData = tracksToCSV(trackData);
         common.updateOrCreateFile(backupFolder, filename + ".csv", csvData);
     }
 }
@@ -341,26 +349,7 @@ function backupSavedVideos()
     }
     if (config.outputFormat.includes("csv"))
     {
-        var csvData = "id, title, artists, album, date released, date added\n";
-
-        videoData.forEach(video =>
-        {
-            var line = video.id + ",";
-            line += JSON.stringify(video.attributes.title) + ",";
-
-            // Retrieve artists from sorted data
-            var artists = video.relationships.artists.data.map(artist => artist.attributes.name).join(";");
-            line += JSON.stringify(artists) + ",";
-
-            // Retrieve albums from sorted data
-            var albums = video.relationships.albums.data.map(album => album.attributes.name).join(";");
-            line += JSON.stringify(albums) + ",";
-
-            line += video.attributes.releaseDate + ",";
-            line += video.meta.addedAt;
-            csvData += line + "\n"
-        });
-
+        var csvData = tracksToCSV(videoData);
         common.updateOrCreateFile(backupFolder, filename + ".csv", csvData);
     }
 }
@@ -374,11 +363,15 @@ function backupPlaylists()
     var backupFolder = common.findOrCreateFolder(config.backupDir, "playlists").getId();
 
     // Retrieve a list of all the playlists
-    var params = "?limit=50";
-    var allPlaylists = getData(accessToken, playlistsUrl + params, true);
-    allPlaylists = common.collateArrays("items", allPlaylists, true);
+    var rawData = getData(accessToken, playlistsUrl, true);
 
-    // Save a list of playlists, in original order (folder order)
+    // Fold array of responses into single structure
+    var includedData = common.collateArrays("included", rawData);
+    var basicData = common.collateArrays("data", rawData);
+    var collatedData = collateResources(includedData.concat(basicData));
+    var allPlaylists = Object.values(collatedData["playlists"]);
+
+    // Save a list of playlists
     if (config.outputFormat.includes("raw"))
     {
         // Save the json file in the indicated Google Drive folder
@@ -387,14 +380,20 @@ function backupPlaylists()
 
     if (config.outputFormat.includes("csv"))
     {
-        var csvData = "name, owner, uri, description\n";
+        var csvData = "name, type, owner, access, uri, description\n";
 
         allPlaylists.forEach(list =>
         {
-            var line = JSON.stringify(list.name) + ",";
-            line += JSON.stringify(list.owner.display_name) + ",";
-            line += list.uri + ",";
-            line += JSON.stringify(list.description) + ",";
+            var line = JSON.stringify(list.attributes.name) + ",";
+            line += list.attributes.playlistType + ",";
+
+            // Retrieve albums from sorted data
+            var ownerIds = list.relationships.owners.data.map(owner => owner.id).join(";");
+            line += JSON.stringify(ownerIds) + ",";
+
+            line += list.attributes.accessType + ",";
+            line += list.id + ",";
+            line += JSON.stringify(list.attributes.description);
             csvData += line + "\n"
         });
 
@@ -411,7 +410,7 @@ function backupPlaylists()
     for (list of allPlaylists)
     {
         // Setup playlist filename
-        var filename = list.name + "_" + list.id;
+        var filename = list.attributes.name + "_" + list.id;
         filename = filename.replace(/[^a-z0-9_-]/gi, '_').toLowerCase();
 
         // Check if this playlist has been updated since last backup
@@ -424,8 +423,19 @@ function backupPlaylists()
 
 
         // Retrieve playlist tracks
-        var tracks = getData(accessToken, list.tracks.href + params, true);
-        tracks = common.collateArrays("items", tracks);
+        var trackUrl = baseUrl + list.relationships.items.links.self + playlistParams;
+        var rawTrackData = getData(accessToken, trackUrl, true);
+
+        // Fold array of responses into single structure
+        var includedTrackData = common.collateArrays("included", rawTrackData);
+        var basicTrackData = common.collateArrays("data", rawTrackData);
+
+        var trackData = collateResources(includedTrackData.concat(basicTrackData));
+        // Grab tracks from data, or handle a lack of tracks
+        var tracks = Object.values(trackData["tracks"] ?? {});
+        tracks = integrateResources(tracks, trackData["artists"], "artists");
+        tracks = integrateResources(tracks, trackData["albums"], "albums");
+
         list.tracks = tracks;
 
         if (config.outputFormat.includes("raw"))
@@ -436,28 +446,7 @@ function backupPlaylists()
 
         if (config.outputFormat.includes("csv"))
         {
-            var csvData = "name, artist, album, track number, uri, date added\n";
-
-            tracks.forEach(track =>
-            {
-                if (!track.track)
-                {
-                    return;
-                }
-                var line = JSON.stringify(track.track.name) + ",";
-                track.track.artists.forEach(artist =>
-                {
-                    line += JSON.stringify(artist.name) + ";";
-
-                });
-                line = line.slice(0, -1) + ",";
-                line += JSON.stringify(track.track.album.name) + ",";
-                line += track.track.track_number + ",";
-                line += track.track.uri + ",";
-                line += track.added_at + ",";
-                csvData += line + "\n"
-            });
-
+            var csvData = tracksToCSV(tracks);
             common.updateOrCreateFile(backupFolder, filename + ".csv", csvData);
         }
 
@@ -466,49 +455,39 @@ function backupPlaylists()
             var ns = XmlService.getNamespace("http://xspf.org/ns/0/");
             var root = XmlService.createElement("playlist", ns)
                 .setAttribute("version", "1");
+
+            var ownerIds = list.relationships.owners.data.map(owner => owner.id).join(";");
             root.addContent(
-                common.xmlElement("creator", list.owner.display_name));
-            root.addContent(common.xmlElement("annotation", list.description));
-            root.addContent(common.xmlElement("title", list.name));
-            root.addContent(common.xmlElement("location", list.external_urls.spotify));
-            root.addContent(common.xmlElement("identifier", list.uri));
+                common.xmlElement("creator", ownerIds));
+            root.addContent(common.xmlElement("annotation", list.attributes.description));
+            root.addContent(common.xmlElement("title", list.attributes.name));
+
+            var listLinks = Object.groupBy(list.attributes.externalLinks, link => link.meta.type);
+            root.addContent(common.xmlElement("location", listLinks.TIDAL_SHARING[0].href));
+            root.addContent(common.xmlElement("identifier", list.id));
 
             var trackList = XmlService.createElement("trackList");
 
             tracks.forEach(track =>
             {
-                if (!track.track)
-                {
-                    return;
-                }
                 var trackElement = XmlService.createElement("track");
-                trackElement.addContent(common.xmlElement("identifier", track.track.uri));
-                trackElement.addContent(common.xmlElement("title", track.track.name));
+                trackElement.addContent(common.xmlElement("identifier", track.id));
+                trackElement.addContent(common.xmlElement("title", track.attributes.title));
 
-                var artists = "";
-                track.track.artists.forEach(artist =>
-                {
-                    artists += artist.name + ";";
-
-                });
-                artists = artists.slice(0, -1);
+                var artists = track.relationships.artists.data.map(artist => artist.attributes.name).join(";");
                 trackElement.addContent(common.xmlElement("creator", artists));
 
-                if (track.track.album.name)
-                {
-                    trackElement.addContent(
-                        common.xmlElement("album", track.track.album.name));
-                }
+                var albums = track.relationships.albums.data.map(album => album.attributes.name).join(";");
                 trackElement.addContent(
-                    common.xmlElement("trackNum", track.track.track_number));
+                    common.xmlElement("album", albums));
+                // trackElement.addContent(
+                //     common.xmlElement("trackNum", track.track.track_number));
                 trackElement.addContent(
-                    common.xmlElement("meta", track.added_at)
+                    common.xmlElement("meta", track.meta.addedAt)
                         .setAttribute("rel", "date_added"));
-                if (track.track.external_urls.spotify)
-                {
-                    trackElement.addContent(
-                        common.xmlElement("location", track.track.external_urls.spotify));
-                }
+
+                listLinks = Object.groupBy(track.attributes.externalLinks, link => link.meta.type);
+                trackElement.addContent(common.xmlElement("location", listLinks.TIDAL_SHARING[0].href));
 
                 trackList.addContent(trackElement);
             });
@@ -523,7 +502,7 @@ function backupPlaylists()
         // Update meta playlist list with new info
         metaList[filename] = {
             "id": list.id,
-            "name": list.name,
+            "name": list.attributes.name,
             "snapshotId": list.snapshot_id
         };
         delete killList[filename];
