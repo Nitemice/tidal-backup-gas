@@ -79,7 +79,7 @@ function getData(accessToken, url, getAllPages = false)
     {
         // Retrieve the next page
         var nextPageResp = callApi(baseUrl + nextPageUrl, options);
-        nextPage = nextPageResp.getContentText();
+        var nextPage = nextPageResp.getContentText();
         data.push(nextPage);
 
         // Retrieve URL for next page
@@ -95,31 +95,31 @@ function getData(accessToken, url, getAllPages = false)
     return data;
 }
 
-
 function collateResources(resources)
 {
     var out = {};
-
     resources.forEach(element =>
     {
         // Set up resource types
         let type = element.type;
         if (!out.hasOwnProperty(type))
         {
-            out[type] = {}
+            out[type] = new Map();
         }
 
         let id = element.id;
-        if (!out[type].hasOwnProperty(id))
+        if (!out[type].has(id))
         {
-            out[type][id] = element;
+            out[type].set(id, element);
         }
         else
         {
-            out[type][id] = {
-                ...out[type][id],
+            var newElement = {
+                ...out[type].get(id),
                 ...element
             };
+
+            out[type].set(id, newElement);
         }
     });
 
@@ -138,11 +138,19 @@ function integrateResources(parentResources, childResources, resourceType)
                 if (child.type != resourceType)
                 {
                     Logger.log("Child resource type (" + child.type +
-                        ") doesn't match expected:" + resourceType);
+                        ") doesn't match expected: " + resourceType);
                     return child;
                 }
+
+                if (!childResources.has(child.id))
+                {
+                    Logger.log("Child resource (" + child.id +
+                        ") not found.");
+                    return child;
+                }
+
                 // Retrieve the relevant child object
-                return childResources[child.id];
+                return childResources.get(child.id);
             });
         return resource;
     });
@@ -172,11 +180,15 @@ function tracksToCSV(tracks)
         var line = JSON.stringify(track.attributes.title) + ",";
 
         // Retrieve artists from sorted data
-        var artists = track.relationships.artists.data.map(artist => artist.attributes.name).join(";");
+        var artists = track.relationships.artists.data
+            .map(artist => artist.attributes?.name ?? artist.id)
+            .join(";");
         line += JSON.stringify(artists) + ",";
 
         // Retrieve albums from sorted data
-        var albums = track.relationships.albums.data.map(album => album.attributes.name).join(";");
+        var albums = track.relationships.albums.data
+            .map(album => album.attributes?.name ?? album.id)
+            .join(";");
         line += JSON.stringify(albums) + ",";
 
         line += track.id + ",";
@@ -210,8 +222,8 @@ function backupSavedArtists()
     // Fold arrays from responses into single structure
     var includedData = common.collateArrays("included", rawData);
     var basicData = common.collateArrays("data", rawData);
-    var data = collateResources(includedData.concat(basicData));
-    data = Object.values(data["artists"]);
+    var data = collateResources(basicData.concat(includedData));
+    data = [...data["artists"].values()];
 
     // Sort artists by name
     data.sort(sortByName);
@@ -254,8 +266,8 @@ function backupSavedAlbums()
     var includedData = common.collateArrays("included", rawData);
     var basicData = common.collateArrays("data", rawData);
 
-    var data = collateResources(includedData.concat(basicData));
-    var albumData = Object.values(data["albums"]);
+    var data = collateResources(basicData.concat(includedData));
+    var albumData = [...data["albums"].values()];
     albumData = integrateResources(albumData, data["artists"], "artists");
 
     // Make a folder for playlist files
@@ -300,8 +312,8 @@ function backupSavedTracks()
     var includedData = common.collateArrays("included", rawData);
     var basicData = common.collateArrays("data", rawData);
 
-    var data = collateResources(includedData.concat(basicData));
-    var trackData = Object.values(data["tracks"]);
+    var data = collateResources(basicData.concat(includedData));
+    var trackData = [...data["tracks"].values()];
     trackData = integrateResources(trackData, data["artists"], "artists");
     trackData = integrateResources(trackData, data["albums"], "albums");
 
@@ -333,8 +345,8 @@ function backupSavedVideos()
     var includedData = common.collateArrays("included", rawData);
     var basicData = common.collateArrays("data", rawData);
 
-    var data = collateResources(includedData.concat(basicData));
-    var videoData = Object.values(data["videos"]);
+    var data = collateResources(basicData.concat(includedData));
+    var videoData = [...data["videos"].values()];
     videoData = integrateResources(videoData, data["artists"], "artists");
     videoData = integrateResources(videoData, data["albums"], "albums");
 
@@ -368,8 +380,8 @@ function backupPlaylists()
     // Fold array of responses into single structure
     var includedData = common.collateArrays("included", rawData);
     var basicData = common.collateArrays("data", rawData);
-    var collatedData = collateResources(includedData.concat(basicData));
-    var allPlaylists = Object.values(collatedData["playlists"]);
+    var collatedData = collateResources(basicData.concat(includedData));
+    var allPlaylists = [...collatedData["playlists"].values()];
 
     // Save a list of playlists
     if (config.outputFormat.includes("raw"))
@@ -407,7 +419,7 @@ function backupPlaylists()
     let killList = { ...metaList };
 
     // Iterate through the lists, retrieve & backup each one
-    for (list of allPlaylists)
+    for (let list of allPlaylists)
     {
         // Setup playlist filename
         var filename = list.attributes.name + "_" + list.id;
@@ -415,7 +427,7 @@ function backupPlaylists()
 
         // Check if this playlist has been updated since last backup
         if (metaList[filename] &&
-            metaList[filename].snapshotId == list.snapshot_id)
+            metaList[filename].lastModified == list.lastModifiedAt)
         {
             delete killList[filename];
             continue;
@@ -430,11 +442,11 @@ function backupPlaylists()
         var includedTrackData = common.collateArrays("included", rawTrackData);
         var basicTrackData = common.collateArrays("data", rawTrackData);
 
-        var trackData = collateResources(includedTrackData.concat(basicTrackData));
+        var trackData = collateResources(basicTrackData.concat(includedTrackData));
         // Grab tracks from data, or handle a lack of tracks
-        var tracks = Object.values(trackData["tracks"] ?? {});
-        tracks = integrateResources(tracks, trackData["artists"], "artists");
-        tracks = integrateResources(tracks, trackData["albums"], "albums");
+        var tracks = [...(trackData["tracks"]?.values() ?? [])];
+        tracks = integrateResources(tracks, trackData["artists"] ?? new Map(), "artists");
+        tracks = integrateResources(tracks, trackData["albums"] ?? new Map(), "albums");
 
         list.tracks = tracks;
 
@@ -474,20 +486,23 @@ function backupPlaylists()
                 trackElement.addContent(common.xmlElement("identifier", track.id));
                 trackElement.addContent(common.xmlElement("title", track.attributes.title));
 
-                var artists = track.relationships.artists.data.map(artist => artist.attributes.name).join(";");
+                var artists = track.relationships.artists.data
+                    .map(artist => artist.attributes?.name ?? artist.id)
+                    .join(";");
                 trackElement.addContent(common.xmlElement("creator", artists));
 
-                var albums = track.relationships.albums.data.map(album => album.attributes.name).join(";");
-                trackElement.addContent(
-                    common.xmlElement("album", albums));
+                var albums = track.relationships.albums.data
+                    .map(album => album.attributes?.name ?? album.id)
+                    .join(";");
+                trackElement.addContent(common.xmlElement("album", albums));
                 // trackElement.addContent(
                 //     common.xmlElement("trackNum", track.track.track_number));
                 trackElement.addContent(
                     common.xmlElement("meta", track.meta.addedAt)
                         .setAttribute("rel", "date_added"));
 
-                listLinks = Object.groupBy(track.attributes.externalLinks, link => link.meta.type);
-                trackElement.addContent(common.xmlElement("location", listLinks.TIDAL_SHARING[0].href));
+                var trackLinks = Object.groupBy(track.attributes.externalLinks, link => link.meta.type);
+                trackElement.addContent(common.xmlElement("location", trackLinks.TIDAL_SHARING[0].href));
 
                 trackList.addContent(trackElement);
             });
@@ -503,7 +518,7 @@ function backupPlaylists()
         metaList[filename] = {
             "id": list.id,
             "name": list.attributes.name,
-            "snapshotId": list.snapshot_id
+            "lastModified": list.lastModifiedAt
         };
         delete killList[filename];
 
