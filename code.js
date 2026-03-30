@@ -427,12 +427,24 @@ function backupPlaylists()
 
         // Check if this playlist has been updated since last backup
         if (metaList[filename] &&
-            metaList[filename].lastModified == list.lastModifiedAt)
+            metaList[filename].lastModified == list.attributes.lastModifiedAt)
         {
             delete killList[filename];
             continue;
         }
 
+        // Download cover images for playlists
+        if (config.downloadPlaylistCover)
+        {
+            var imgUrl = baseUrl + list.relationships.coverArt.links.self + "&include=coverArt";
+            var imgData = JSON.parse(getData(accessToken, imgUrl));
+            var imgObj = imgData.included[0].attributes.files.find((image) => image.meta.height = "480");
+            if (imgObj)
+            {
+                var img = UrlFetchApp.fetch(imgObj.href).getAs('image/jpeg');
+                common.updateOrCreateBlobFile(backupFolder, filename + ".jpg", img);
+            }
+        }
 
         // Retrieve playlist tracks
         var trackUrl = baseUrl + list.relationships.items.links.self + playlistParams;
@@ -518,7 +530,7 @@ function backupPlaylists()
         metaList[filename] = {
             "id": list.id,
             "name": list.attributes.name,
-            "lastModified": list.lastModifiedAt
+            "lastModified": list.attributes.lastModifiedAt
         };
         delete killList[filename];
 
@@ -535,6 +547,7 @@ function backupPlaylists()
             common.deleteFile(backupFolder, filename + ".json");
             common.deleteFile(backupFolder, filename + ".csv");
             common.deleteFile(backupFolder, filename + ".xspf");
+            common.deleteFile(backupFolder, filename + ".jpg");
 
             // Remove the now-deleted file from the meta list
             delete metaList[filename];
