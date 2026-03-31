@@ -173,7 +173,7 @@ function sortByName(first, second)
 
 function tracksToCSV(tracks)
 {
-    var csvData = "title, artists, album, id, date added\n";
+    var csvData = "title, artists, album, id, isrc, date added\n";
 
     tracks.forEach(track =>
     {
@@ -192,6 +192,7 @@ function tracksToCSV(tracks)
         line += JSON.stringify(albums) + ",";
 
         line += track.id + ",";
+        line += track.attributes.isrc + ",";
         line += track.meta.addedAt;
         csvData += line + "\n"
     });
@@ -288,7 +289,8 @@ function backupSavedAlbums()
             var line = JSON.stringify(album.attributes.title) + ",";
 
             // Retrieve artists from sorted data
-            var artists = album.relationships.artists.data.map(artist => artist.attributes.name).join(";");
+            var artists = album.relationships.artists.data
+                .map(artist => artist.attributes?.name ?? artist.id).join(";");
             line += JSON.stringify(artists) + ",";
 
             line += album.id + ",";
@@ -438,7 +440,7 @@ function backupPlaylists()
         {
             var imgUrl = baseUrl + list.relationships.coverArt.links.self + "&include=coverArt";
             var imgData = JSON.parse(getData(accessToken, imgUrl));
-            var imgObj = imgData.included[0].attributes.files.find((image) => image.meta.height = "480");
+            var imgObj = imgData.included[0].attributes.files.find((image) => image.meta.height == "480");
             if (imgObj)
             {
                 var img = UrlFetchApp.fetch(imgObj.href).getAs('image/jpeg');
