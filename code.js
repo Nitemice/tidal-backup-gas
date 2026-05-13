@@ -13,7 +13,9 @@ const collectionsFolder = "collection";
 
 // Playlist URLs
 const playlistsUrl = baseUrl + "/userCollectionPlaylists/me/relationships/items?include=items,items.owners";
-const playlistParams = "&include=items,items.artists,items.albums";
+const playlistUrl = baseUrl + "/playlists/";
+const coverArtPath = "/relationships/coverArt?include=coverArt";
+const tracksPath = "/relationships/items?include=items,items.artists,items.albums";
 
 function callApi(url, options)
 {
@@ -394,7 +396,7 @@ function backupPlaylists()
 
     if (config.outputFormat.includes("csv"))
     {
-        var csvData = "name, type, owner, access, uri, description\n";
+        var csvData = "name, type, owner, access, uri, itemCount, description\n";
 
         allPlaylists.forEach(list =>
         {
@@ -407,6 +409,7 @@ function backupPlaylists()
 
             line += list.attributes.accessType + ",";
             line += list.id + ",";
+            line += list.attributes.numberOfItems + ",";
             line += JSON.stringify(list.attributes.description);
             csvData += line + "\n"
         });
@@ -438,7 +441,7 @@ function backupPlaylists()
         // Download cover images for playlists
         if (config.downloadPlaylistCover)
         {
-            var imgUrl = baseUrl + list.relationships.coverArt.links.self + "&include=coverArt";
+            var imgUrl = playlistUrl + list.id + coverArtPath;
             var imgData = JSON.parse(getData(accessToken, imgUrl));
             var imgObj = imgData.included[0].attributes.files.find((image) => image.meta.height == "480");
             if (imgObj)
@@ -449,7 +452,7 @@ function backupPlaylists()
         }
 
         // Retrieve playlist tracks
-        var trackUrl = baseUrl + list.relationships.items.links.self + playlistParams;
+        var trackUrl = playlistUrl + list.id + tracksPath;
         var rawTrackData = getData(accessToken, trackUrl, true);
 
         // Fold array of responses into single structure
