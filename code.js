@@ -195,7 +195,10 @@ function tracksToCSV(tracks)
 
         line += track.id + ",";
         line += track.attributes.isrc + ",";
-        line += track.meta.addedAt;
+        if (track.hasOwnProperty("meta") && track.meta.hasOwnProperty("addedAt"))
+        {
+            line += track.meta.addedAt;
+        }
         csvData += line + "\n"
     });
 
@@ -514,9 +517,12 @@ function backupPlaylists()
                 trackElement.addContent(common.xmlElement("album", albums));
                 // trackElement.addContent(
                 //     common.xmlElement("trackNum", track.track.track_number));
-                trackElement.addContent(
-                    common.xmlElement("meta", track.meta.addedAt)
-                        .setAttribute("rel", "date_added"));
+                if (track.hasOwnProperty("meta") && track.meta.hasOwnProperty("addedAt"))
+                {
+                    trackElement.addContent(
+                        common.xmlElement("meta", track.meta.addedAt)
+                            .setAttribute("rel", "date_added"));
+                }
 
                 var trackLinks = Object.groupBy(track.attributes.externalLinks, link => link.meta.type);
                 trackElement.addContent(common.xmlElement("location", trackLinks.TIDAL_SHARING[0].href));
