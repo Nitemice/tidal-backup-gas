@@ -130,8 +130,12 @@ function collateResources(resources)
 
 function integrateResources(parentResources, childResources, resourceType)
 {
+    // Filter down to parent resources with children of the specified type
+    var filteredParents = parentResources.filter(
+        (resource) => resource?.relationships?.[resourceType]?.data != null)
+
     // Iterate through each parent resource
-    return parentResources.map((resource) =>
+    return filteredParents.map((resource) =>
     {
         // Iterate through each child of specified type
         resource.relationships[resourceType].data =
